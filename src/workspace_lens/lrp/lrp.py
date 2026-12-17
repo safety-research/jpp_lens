@@ -42,7 +42,10 @@ amplified one (used by the ``all-c4+mhc`` preset).
 
 Gemma 4 (``Gemma4RMSNorm``, ``Gemma4TextMLP`` with GELU-tanh) and OLMo 3
 (``Olmo3RMSNorm`` on the sublayer outputs of its post-norm blocks,
-``Olmo3MLP``) are covered too. The identity rule holds for any activation of
+``Olmo3MLP``) are covered too, as are Gemma 2 and Gemma 3 (``Gemma2RMSNorm`` /
+``Gemma3RMSNorm``, the same (1 + w) in fp32 forward as Qwen3.5's;
+``Gemma2MLP`` / ``Gemma3MLP`` with GELU-tanh) and Llama (``LlamaRMSNorm``, the
+same forward as Qwen2's; ``LlamaMLP`` with SiLU). The identity rule holds for any activation of
 the form ``act(z) = z · g(z)`` with the gate ``g`` detached (RelP's "GELU /
 SiLU Identity-rule"); :data:`_IDENTITY_RULE_ACTIVATIONS` maps each activation
 class to its detached-gate rewrite. Every RMSNorm inside a ``self_attn``
@@ -95,6 +98,9 @@ _KNOWN_GATED_MLPS = (
     "Qwen3MoeMLP",
     "Olmo3MLP",  # SiLU; forward byte-identical to Qwen3_5MLP's (transformers 5.14.1)
     "Gemma4TextMLP",  # GELU-tanh; same down(act(gate(x)) * up(x)) forward
+    "Gemma2MLP",  # GELU-tanh; same forward (transformers 5.14.1)
+    "Gemma3MLP",  # GELU-tanh; same forward (transformers 5.14.1)
+    "LlamaMLP",  # SiLU; same forward (transformers 5.14.1)
     # DeepSeek-V4's dense / shared-expert MLP: down(act(clamp(gate(x))) * clamp(up(x)))
     # with a ``limit`` attribute (swiglu_limit); the patcher reproduces the clamps.
     "DeepseekV4MLP",
@@ -330,6 +336,11 @@ _RMSNORM_LRP_FORWARDS = {
     "DeepseekV4RMSNorm": _qwen2_rmsnorm_lrp_forward,  # byte-identical to Qwen2's
     "Olmo3RMSNorm": _olmo3_rmsnorm_lrp_forward,
     "Gemma4RMSNorm": _gemma4_rmsnorm_lrp_forward,
+    # Gemma 2 / 3: (x_f * rsqrt(mean(x_f^2) + eps)) * (1 + w_f), then type_as(x),
+    # the Qwen3.5 forward line for line (transformers 5.14.1).
+    "Gemma2RMSNorm": _qwen3_5_rmsnorm_lrp_forward,
+    "Gemma3RMSNorm": _qwen3_5_rmsnorm_lrp_forward,
+    "LlamaRMSNorm": _qwen2_rmsnorm_lrp_forward,  # byte-identical to Qwen2's
 }
 
 
@@ -536,7 +547,9 @@ def _is_qk_norm(qualified_name: str) -> bool:
 
 
 _MULTIMODAL_MODULE_SEGMENTS = frozenset(
-    {"vision_tower", "audio_tower", "embed_vision", "embed_audio"}
+    # Gemma 3's multi_modal_projector holds a Gemma3RMSNorm (mm_soft_emb_norm)
+    # that only the image path runs.
+    {"vision_tower", "audio_tower", "embed_vision", "embed_audio", "multi_modal_projector"}
 )
 
 
@@ -554,7 +567,7 @@ def is_attention_internal_norm(qualified_name: str) -> bool:
 def is_multimodal_tower_module(qualified_name: str) -> bool:
     """Modules of a multimodal wrapper that the text forward never runs (Gemma
     4's ``vision_tower``, ``audio_tower`` and the ``embed_vision`` /
-    ``embed_audio`` projectors): the surgery skips them so their norms and MLPs
+    ``embed_audio`` projectors; Gemma 3's ``multi_modal_projector``): the surgery skips them so their norms and MLPs
     (the vision MLP has the gated-MLP attribute shape) neither need patchers nor
     count toward the per-family guard. Matched on path segments."""
     return not _MULTIMODAL_MODULE_SEGMENTS.isdisjoint(qualified_name.split("."))
