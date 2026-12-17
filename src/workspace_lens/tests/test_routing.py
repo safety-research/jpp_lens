@@ -160,3 +160,27 @@ def test_collect_valid_position_activations_pools_the_valid_positions() -> None:
     for layer in layers:
         expected_plain_PN = torch.cat(expected_plain_L_dict_list_PN[layer]).float()
         assert torch.equal(plain_L_dict_PN[layer], expected_plain_PN)
+
+
+def test_collected_activations_keep_the_model_dtype_and_fit_the_same_router() -> None:
+    """The pool stays in the model's dtype (bf16 here, half the CPU RAM of fp32),
+    and a router fitted from it equals one fitted from the same pool upcast to
+    fp32 up front: fit upcasts each layer itself."""
+    model = TinyDecoder(n_layers=4, d_model=8).to(torch.bfloat16)
+    prompts = [MIXED_SEMANTIC_PROMPT, "klmnopqrst " * 3]
+    layers = [0, 2, 3]
+
+    pooled_L_dict_PN = collect_valid_position_activations(
+        model, prompts, layers, skip_first_n_positions=4, max_seq_len=64
+    )
+    assert all(pooled_PN.dtype == torch.bfloat16 for pooled_PN in pooled_L_dict_PN.values())
+
+    from_bf16 = ActivationRouterCollection(num_clusters=2, projection_dim=4, seed=0)
+    from_bf16.fit(pooled_L_dict_PN)
+    from_fp32 = ActivationRouterCollection(num_clusters=2, projection_dim=4, seed=0)
+    from_fp32.fit({layer: pooled_PN.float() for layer, pooled_PN in pooled_L_dict_PN.items()})
+    for layer in layers:
+        a, b = from_bf16.layer_routers_L_dict[layer], from_fp32.layer_routers_L_dict[layer]
+        assert torch.equal(a.pca_mean_N, b.pca_mean_N)
+        assert torch.equal(a.pca_components_ND, b.pca_components_ND)
+        assert torch.equal(a.centroids_ED, b.centroids_ED)

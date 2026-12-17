@@ -63,11 +63,14 @@ class ActivationRouterCollection:
 
     def fit(self, activations_L_dict_PN: dict[int, t.Tensor]) -> None:
         """Fit each layer's PCA and centroids from pooled activations
-        ``{layer: [num_points, d_model]}``."""
+        ``{layer: [num_points, d_model]}``, in any float dtype: each layer is
+        upcast to fp32 on its own, so only one layer's fp32 copy is alive at a
+        time."""
 
         for layer, activations_PN in activations_L_dict_PN.items():
+            activations_PN = activations_PN.float()
 
-            normalized_PN = unit_normalize(activations_PN.float())
+            normalized_PN = unit_normalize(activations_PN)
 
             pca_mean_N, pca_components_ND = fit_pca(normalized_PN, self.projection_dim)
 
