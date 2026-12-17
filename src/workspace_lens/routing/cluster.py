@@ -156,8 +156,11 @@ def collect_valid_position_activations(
     """Pool residual activations for clustering: one forward pass per prompt,
     keeping exactly the positions the fit will route
     (:func:`workspace_lens.utils.get_position_mask_with_early_skips`). Returns
-    ``{layer: [total_positions, d_model]}`` as fp32 CPU tensors; prompts
-    too short to leave any valid position are skipped with a warning.
+    ``{layer: [total_positions, d_model]}`` as CPU tensors in the model's
+    activation dtype (bf16 for most checkpoints, half the bytes of fp32;
+    :meth:`ActivationRouterCollection.fit` upcasts one layer at a time, so the
+    fitted router is the same as from fp32 storage); prompts too short to
+    leave any valid position are skipped with a warning.
     """
     collected_activations_L_dict_list_PN: dict[int, list[t.Tensor]] = {
         layer: [] for layer in layers
@@ -176,11 +179,13 @@ def collect_valid_position_activations(
         source_positions_Int_P = t.where(mask_Bool_S)[0]
         for layer in layers:
             collected_activations_L_dict_list_PN[layer].append(
-                activations_L_dict_SN[layer][source_positions_Int_P].float().cpu()
+                activations_L_dict_SN[layer][source_positions_Int_P].cpu()
             )
 
     if not collected_activations_L_dict_list_PN[layers[0]]:
         raise ValueError("no prompt was long enough to collect activations from")
+    # Concatenate one layer at a time and drop its per-prompt pieces as we go,
+    # so the peak is the pooled activations plus one layer, not twice the pool.
     return {
-        layer: t.cat(collected_activations_L_dict_list_PN[layer]) for layer in layers
+        layer: t.cat(collected_activations_L_dict_list_PN.pop(layer)) for layer in layers
     }
